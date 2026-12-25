@@ -1,35 +1,224 @@
+
 const Job = require('../models/Job');
 const Transaction = require('../models/Transaction');
+const logActivity = require('../utils/activityLogger');
 
-const logTransaction = async (userId, jobId, jobTitle, action, previousData, newData, description) => {
-  await Transaction.create({ user: userId, jobId, jobTitle, action, previousData, newData, description });
+// Fields users are allowed to create or update.
+const allowedFields = [
+  'company',
+  'position',
+  'status',
+  'jobType',
+  'workMode',
+  'location',
+  'experienceLevel',
+  'salary',
+  'salaryCurrency',
+  'jobUrl',
+  'applicationSource',
+  'appliedDate',
+  'deadline',
+  'priority',
+  'contactPerson',
+  'contactEmail',
+  'jobDescription',
+  'notes',
+];
+
+// Prevent special regex characters in search input.
+const escapeRegex = (value) =>
+  value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+// Prepare only permitted fields from request data.
+const getAllowedUpdates = (body) => {
+  const updates = {};
+
+  for (const field of allowedFields) {
+    if (
+      Object.prototype.hasOwnProperty.call(body || {}, field)
+    ) {
+      updates[field] = body[field];
+    }
+  }
+
+  return updates;
 };
 
-// GET all jobs — only for logged-in user
+// Save application transaction history.
+const logTransaction = async (
+  userId,
+  jobId,
+  jobTitle,
+  action,
+  previousData,
+  newData,
+  description
+) => {
+  await Transaction.create({
+    user: userId,
+    jobId,
+    jobTitle,
+    action,
+    previousData,
+    newData,
+    description,
+  });
+};
+
+// GET all jobs with search, filters, sorting and pagination.
 const getJobs = async (req, res) => {
   try {
-    const jobs = await Job.find({ user: req.user._id }).sort({ createdAt: -1 });
-    res.json({ success: true, count: jobs.length, jobs });
+    const {
+      search = '',
+      status,
+      jobType,
+      workMode,
+      priority,
+      location,
+      sortBy = 'appliedDate',
+      sortOrder = 'desc',
+      page = 1,
+      limit = 10,
+    } = req.query;
+
+    const filter = {
+      user: req.user._id,
+    };
+
+    if (search.trim()) {
+      const searchRegex = new RegExp(
+        escapeRegex(search.trim()),
+        'i'
+      );
+
+      filter.$or = [
+        { company: searchRegex },
+        { position: searchRegex },
+      ];
+    }
+
+    if (status) filter.status = status;
+    if (jobType) filter.jobType = jobType;
+    if (workMode) filter.workMode = workMode;
+    if (priority) filter.priority = priority;
+
+    if (location && location.trim()) {
+      filter.location = {
+        $regex: escapeRegex(location.trim()),
+        $options: 'i',
+      };
+    }
+
+    const allowedSortFields = [
+      'appliedDate',
+      'createdAt',
+      'updatedAt',
+      'company',
+      'position',
+      'status',
+      'salary',
+      'priority',
+    ];
+
+    const selectedSort = allowedSortFields.includes(sortBy)
+      ? sortBy
+      : 'appliedDate';
+
+    const sortDirection = sortOrder === 'asc' ? 1 : -1;
+
+    const sort = {
+      [selectedSort]: sortDirection,
+    };
+
+    const currentPage = Math.max(
+      1,
+      parseInt(page, 10) || 1
+    );
+
+    const perPage = Math.min(
+      100,
+      Math.max(1, parseInt(limit, 10) || 10)
+    );
+
+    const skip = (currentPage - 1) * perPage;
+
+    const [jobs, total] = await Promise.all([
+      Job.find(filter)
+        .sort(sort)
+        .skip(skip)
+        .limit(perPage),
+
+      Job.countDocuments(filter),
+    ]);
+
+    return res.json({
+      success: true,
+      jobs,
+      pagination: {
+        total,
+        page: currentPage,
+        limit: perPage,
+        totalPages: Math.ceil(total / perPage),
+        hasNextPage: currentPage * perPage < total,
+        hasPrevPage: currentPage > 1,
+      },
+    });
+
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
+    console.error('Get jobs error:', error.message);
+
+    return res.status(500).json({
+      success: false,
+      message: 'Unable to load applications.',
+    });
   }
 };
 
-// GET single job
+// GET one job.
 const getJob = async (req, res) => {
   try {
-    const job = await Job.findOne({ _id: req.params.id, user: req.user._id });
-    if (!job) return res.status(404).json({ success: false, message: 'Job not found' });
-    res.json({ success: true, job });
+    const job = await Job.findOne({
+      _id: req.params.id,
+      user: req.user._id,
+    });
+
+    if (!job) {
+      return res.status(404).json({
+        success: false,
+        message: 'Job not found.',
+      });
+    }
+
+    return res.json({
+      success: true,
+      job,
+    });
+
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
+    if (error.name === 'CastError') {
+      return res.status(404).json({
+        success: false,
+        message: 'Job not found.',
+      });
+    }
+
+    return res.status(500).json({
+      success: false,
+      message: 'Unable to load this application.',
+    });
   }
 };
 
-// POST create job
+// CREATE a job.
 const createJob = async (req, res) => {
   try {
-    const job = await Job.create({ ...req.body, user: req.user._id });
+    const jobData = getAllowedUpdates(req.body);
+
+    const job = await Job.create({
+      ...jobData,
+      user: req.user._id,
+    });
+
     await logTransaction(
       req.user._id,
       job._id,
@@ -37,32 +226,81 @@ const createJob = async (req, res) => {
       'CREATED',
       null,
       job.toObject(),
-      `Applied for ${job.position} at ${job.company}`
+      `Created application for ${job.position} at ${job.company}`
     );
-    res.status(201).json({ success: true, job });
+
+    // Record activity.
+    await logActivity({
+      user: req.user._id,
+      job: job._id,
+      activityType: 'Job Created',
+      description: `Created application for ${job.position} at ${job.company}`,
+    });
+
+    return res.status(201).json({
+      success: true,
+      message: 'Job application created successfully.',
+      job,
+    });
+
   } catch (error) {
-    res.status(400).json({ success: false, message: error.message });
+    console.error('Create job error:', error.message);
+
+    return res.status(400).json({
+      success: false,
+      message: error.message,
+    });
   }
 };
 
-// PUT update job
+// UPDATE a job.
 const updateJob = async (req, res) => {
   try {
-    const oldJob = await Job.findOne({ _id: req.params.id, user: req.user._id });
-    if (!oldJob) return res.status(404).json({ success: false, message: 'Job not found' });
-
-    const updatedJob = await Job.findByIdAndUpdate(req.params.id, req.body, {
-      new: true,
-      runValidators: true,
+    const oldJob = await Job.findOne({
+      _id: req.params.id,
+      user: req.user._id,
     });
 
-    let action = 'UPDATED';
-    let description = `Updated ${updatedJob.position} at ${updatedJob.company}`;
-
-    if (oldJob.status !== updatedJob.status) {
-      action = 'STATUS_CHANGED';
-      description = `Status changed from ${oldJob.status} to ${updatedJob.status}`;
+    if (!oldJob) {
+      return res.status(404).json({
+        success: false,
+        message: 'Job not found.',
+      });
     }
+
+    const updates = getAllowedUpdates(req.body);
+
+    const updatedJob = await Job.findOneAndUpdate(
+      {
+        _id: req.params.id,
+        user: req.user._id,
+      },
+      {
+        $set: updates,
+      },
+      {
+        new: true,
+        runValidators: true,
+      }
+    );
+
+    if (!updatedJob) {
+      return res.status(404).json({
+        success: false,
+        message: 'Job not found.',
+      });
+    }
+
+    const statusChanged =
+      oldJob.status !== updatedJob.status;
+
+    const action = statusChanged
+      ? 'STATUS_CHANGED'
+      : 'UPDATED';
+
+    const description = statusChanged
+      ? `Status changed from ${oldJob.status} to ${updatedJob.status}`
+      : `Updated ${updatedJob.position} at ${updatedJob.company}`;
 
     await logTransaction(
       req.user._id,
@@ -74,17 +312,57 @@ const updateJob = async (req, res) => {
       description
     );
 
-    res.json({ success: true, job: updatedJob });
+    // Record activity.
+    await logActivity({
+      user: req.user._id,
+      job: updatedJob._id,
+      activityType: statusChanged
+        ? 'Status Changed'
+        : 'Job Updated',
+      description,
+      metadata: {
+        previousStatus: oldJob.status,
+        newStatus: updatedJob.status,
+      },
+    });
+
+    return res.json({
+      success: true,
+      message: 'Job application updated successfully.',
+      job: updatedJob,
+    });
+
   } catch (error) {
-    res.status(400).json({ success: false, message: error.message });
+    console.error('Update job error:', error.message);
+
+    if (error.name === 'CastError') {
+      return res.status(404).json({
+        success: false,
+        message: 'Job not found.',
+      });
+    }
+
+    return res.status(400).json({
+      success: false,
+      message: error.message,
+    });
   }
 };
 
-// DELETE job
+// DELETE a job.
 const deleteJob = async (req, res) => {
   try {
-    const job = await Job.findOne({ _id: req.params.id, user: req.user._id });
-    if (!job) return res.status(404).json({ success: false, message: 'Job not found' });
+    const job = await Job.findOne({
+      _id: req.params.id,
+      user: req.user._id,
+    });
+
+    if (!job) {
+      return res.status(404).json({
+        success: false,
+        message: 'Job not found.',
+      });
+    }
 
     await logTransaction(
       req.user._id,
@@ -96,26 +374,82 @@ const deleteJob = async (req, res) => {
       `Deleted application for ${job.position} at ${job.company}`
     );
 
-    await Job.findByIdAndDelete(req.params.id);
-    res.json({ success: true, message: 'Job deleted' });
+    // Record deletion activity before deleting the job.
+    await logActivity({
+      user: req.user._id,
+      job: job._id,
+      activityType: 'Job Deleted',
+      description: `Deleted application for ${job.position} at ${job.company}`,
+      metadata: {
+        action: 'DELETED',
+      },
+    });
+
+    await Job.deleteOne({
+      _id: job._id,
+      user: req.user._id,
+    });
+
+    return res.json({
+      success: true,
+      message: 'Job deleted successfully.',
+    });
+
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
+    console.error('Delete job error:', error.message);
+
+    return res.status(500).json({
+      success: false,
+      message: 'Unable to delete this application.',
+    });
   }
 };
 
-// GET stats
+// GET dashboard statistics.
 const getStats = async (req, res) => {
   try {
     const uid = req.user._id;
-    const total = await Job.countDocuments({ user: uid });
-    const applied = await Job.countDocuments({ user: uid, status: 'Applied' });
-    const interview = await Job.countDocuments({ user: uid, status: 'Interview' });
-    const offer = await Job.countDocuments({ user: uid, status: 'Offer' });
-    const rejected = await Job.countDocuments({ user: uid, status: 'Rejected' });
-    res.json({ success: true, stats: { total, applied, interview, offer, rejected } });
+
+    const [
+      total,
+      applied,
+      interview,
+      offer,
+      rejected,
+    ] = await Promise.all([
+      Job.countDocuments({ user: uid }),
+      Job.countDocuments({ user: uid, status: 'Applied' }),
+      Job.countDocuments({ user: uid, status: 'Interview' }),
+      Job.countDocuments({ user: uid, status: 'Offer' }),
+      Job.countDocuments({ user: uid, status: 'Rejected' }),
+    ]);
+
+    return res.json({
+      success: true,
+      stats: {
+        total,
+        applied,
+        interview,
+        offer,
+        rejected,
+      },
+    });
+
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
+    console.error('Get stats error:', error.message);
+
+    return res.status(500).json({
+      success: false,
+      message: 'Unable to load application statistics.',
+    });
   }
 };
 
-module.exports = { getJobs, getJob, createJob, updateJob, deleteJob, getStats };
+module.exports = {
+  getJobs,
+  getJob,
+  createJob,
+  updateJob,
+  deleteJob,
+  getStats,
+};

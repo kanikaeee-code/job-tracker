@@ -4,10 +4,9 @@ const morgan = require('morgan');
 const dotenv = require('dotenv');
 const connectDB = require('./config/db');
 const errorHandler = require('./middleware/errorHandler');
-
+const interviewRoutes = require('./routes/interviewRoutes');
 dotenv.config();
 connectDB();
-
 const app = express();
 
 // Middleware
@@ -29,7 +28,10 @@ app.use(
 app.use('/api/auth', require('./routes/authRoutes'));
 app.use('/api/jobs', require('./routes/jobRoutes'));
 app.use('/api/transactions', require('./routes/transactionRoutes'));
-
+app.use('/api/interviews', require('./routes/interviewRoutes'));
+app.use('/api/followups', require('./routes/followUpRoutes'));
+app.use('/api/activities', require('./routes/activityRoutes'));
+app.use('/api/analytics', require('./routes/analyticsRoutes'));
 // Health check
 app.get('/api/health', (req, res) => res.json({ status: 'OK' }));
 

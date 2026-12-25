@@ -10,7 +10,10 @@ import EditJob from './pages/EditJob';
 import Transactions from './pages/Transactions';
 import Login from './pages/Login';
 import Signup from './pages/Signup';
-
+import Interviews from './pages/Interviews';
+import FollowUps from './pages/FollowUps';
+import Kanban from './pages/Kanban';
+import JobDetails from './pages/JobDetails';
 export default function App() {
   return (
     <AuthProvider>
@@ -36,6 +39,28 @@ export default function App() {
             <Route path="/transactions" element={
               <ProtectedRoute><Navbar /><Transactions /></ProtectedRoute>
             } />
+            <Route path="/jobs/:id" element={<JobDetails />} />
+            <Route path="/interviews" element={
+  <ProtectedRoute><Navbar /><Interviews /></ProtectedRoute>
+} />
+<Route
+  path="/followups"
+  element={
+    <ProtectedRoute>
+      <Navbar />
+      <FollowUps />
+    </ProtectedRoute>
+  }
+/>
+<Route
+  path="/kanban"
+  element={
+    <ProtectedRoute>
+      <Navbar />
+      <Kanban />
+    </ProtectedRoute>
+  }
+/>
           </Routes>
         </div>
       </BrowserRouter>

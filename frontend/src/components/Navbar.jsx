@@ -10,7 +10,10 @@ export default function Navbar() {
     { to: '/', label: 'Dashboard' },
     { to: '/applications', label: 'Applications' },
     { to: '/add', label: '+ Add Job' },
+    { to: '/interviews', label: 'Interviews' },
     { to: '/transactions', label: 'Activity Log' },
+    { to: '/followups', label: 'Follow-ups' },
+    { to: '/kanban', label: 'Kanban Board' },
   ];
 
   const handleLogout = () => {
